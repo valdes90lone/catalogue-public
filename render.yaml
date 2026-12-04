@@ -1,0 +1,23 @@
+# Déploiement Render (Blueprint). Aucun secret ici : le mot de passe administrateur est saisi
+# dans le tableau de bord Render (sync: false).
+services:
+  - type: web
+    name: catalogue-public
+    runtime: python
+    plan: starter            # le disque persistant (ci-dessous) exige un plan payant
+    buildCommand: npm install && npm run build
+    startCommand: python catalogue.py demarrer --sans-navigateur
+    healthCheckPath: /api/sante
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.5
+      - key: NODE_VERSION
+        value: 20
+      - key: CATALOGUE_DATA_DIR
+        value: /var/data     # base SQLite et sauvegardes sur le disque persistant
+      - key: CATALOGUE_ADMIN_PASSWORD
+        sync: false          # à saisir dans Render (12 caractères minimum)
+    disk:
+      name: catalogue-data
+      mountPath: /var/data
+      sizeGB: 1

@@ -76,6 +76,10 @@ def cmd_demarrer(args) -> int:
               f"(catalogue déjà lancé ?). Essayez : python catalogue.py demarrer --port 5180")
         return 1
     adresse = f"http://{config.HOST}:{config.PORT}"
+    if config.HOST == "0.0.0.0":
+        print(f"  Écoute sur toutes les interfaces, port {config.PORT} (hébergement).")
+    if config.ADMIN_MOT_DE_PASSE and len(config.ADMIN_MOT_DE_PASSE) < 12:
+        print("  Attention : CATALOGUE_ADMIN_PASSWORD est court ; utilisez au moins 12 caractères.")
     if not (config.DIST_DIR / "index.html").is_file():
         print("  Le site n'est pas construit (dossier dist absent) : npm install puis npm run build.")
     print(f"  Catalogue disponible : {adresse}   (Ctrl+C pour arrêter)\n")

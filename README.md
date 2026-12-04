@@ -50,6 +50,31 @@ Relancez la même commande avec le fichier à jour :
 Contrôler la base à tout moment : `python catalogue.py verifier`.
 Restaurer une sauvegarde : fermez le catalogue, puis copiez le fichier de `data\sauvegardes\` vers `data\catalogue.db`.
 
+## Déploiement sur Render
+
+Le fichier `render.yaml` décrit le service (Blueprint). Réglages équivalents à saisir à la main :
+
+| Réglage | Valeur |
+| --- | --- |
+| Runtime | Python |
+| Build Command | `npm install && npm run build` |
+| Start Command | `python catalogue.py demarrer --sans-navigateur` |
+| Health Check Path | `/api/sante` |
+| Disque persistant | nom `catalogue-data`, point de montage `/var/data`, 1 Go (plan payant requis) |
+
+Variables d'environnement :
+
+| Variable | Valeur |
+| --- | --- |
+| `PYTHON_VERSION` | `3.13.5` |
+| `NODE_VERSION` | `20` (construction du site) |
+| `CATALOGUE_DATA_DIR` | `/var/data` (la base SQLite et ses sauvegardes restent sur le disque) |
+| `CATALOGUE_ADMIN_PASSWORD` | mot de passe administrateur, 12 caractères minimum, saisi dans Render (jamais dans le code) |
+
+Fonctionnement : Render fournit le port dans `PORT` ; le serveur écoute alors sur `0.0.0.0` et sur ce port. En local (Windows), sans ces variables, il écoute sur `127.0.0.1:5174` comme avant. `CATALOGUE_HOST` et `CATALOGUE_PORT` restent prioritaires si on les définit.
+
+Données : sans disque persistant, la base est effacée à chaque déploiement. Le démarrage ne réinitialise jamais une base existante. Si des mémoires étaient déjà importées sur Render avant le disque, réimportez-les une fois depuis `/admin` (fichier `.db` ou `.xlsx`).
+
 ## Espace d'administration (`/admin`)
 
 Page **distincte** du catalogue public, protégée par un mot de passe. Elle permet :
@@ -63,7 +88,7 @@ Règles de sécurité :
 - Le mot de passe se donne dans la variable `CATALOGUE_ADMIN_PASSWORD` (jamais dans le code ni dans la base). Choisissez-en un long (12 caractères ou plus). Sur Windows, par exemple : `set CATALOGUE_ADMIN_PASSWORD=...` dans la fenêtre avant `start.bat`, ou variable d'environnement permanente ; sur Render, dans *Environment*.
 - Le catalogue **public** reste **en lecture seule** : toute écriture sur `/api/memoires…` reçoit toujours 405.
 - Une connexion réussie ouvre une session de 8 heures, gardée en mémoire du serveur : un redémarrage la ferme.
-- Vous pouvez par défaut utlisez "Bibliothèque@@20"
+
 Règle de cohabitation avec les imports :
 
 - Une fiche modifiée dans l'administration porte la marque « modifiée » : **un import ne l'écrase plus et ne la supprime jamais** (même en mode miroir). Elle est comptée comme « préservée » dans le rapport.
