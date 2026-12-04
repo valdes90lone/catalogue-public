@@ -1,0 +1,110 @@
+# Catalogue public — Bibliothèque Mémoires
+
+Application **autonome et en lecture seule** pour consulter les mémoires : recherche, filtres, pagination, fiches détaillées.
+Elle possède **sa propre base de données** et **son propre serveur** ; elle n'a besoin ni de l'API ni du backend d'une autre application.
+
+## Démarrer (Windows)
+
+Double-cliquez sur **`start.bat`** (ou lancez-le dans PowerShell / cmd : `.\start.bat`). Puis ouvrez **http://127.0.0.1:5174** (le navigateur s'ouvre seul).
+
+- Prérequis : **Python 3.11 ou plus récent** (aucune bibliothèque à installer). **Node.js** est utilisé à chaque lancement pour reconstruire le site (`dist/`) à partir de `src/`, afin que le site affiché corresponde toujours au code. Sans Node.js, le dernier `dist/` construit est utilisé, avec un avertissement.
+- À chaque lancement : si la base `data\catalogue.db` n'existe pas, elle est créée **vide** et le message explique comment importer ; si elle existe, elle est utilisée telle quelle. **Aucun import automatique.**
+
+### Si Python n'est pas trouvé ou ne se lance pas
+
+`start.bat` et `importer.bat` utilisent le même détecteur (`trouver_python.bat`). Il **teste** chaque interpréteur avant de l'utiliser et prend le premier Python 3.11 ou plus récent qui fonctionne réellement : `py -3.14`, `py -3.13`, `py -3.12`, `py -3.11`, puis `python`, `python3`, et enfin `py -3`. Un ancien Python désinstallé, encore enregistré, est donc ignoré.
+
+- Pour voir ce que l'ordinateur connaît : double-cliquez **`diagnostic_python.bat`** (lecture seule, ne modifie rien).
+- Pour imposer un interpréteur précis, avant de lancer `start.bat` : `set CATALOGUE_PYTHON=C:\chemin\vers\python.exe`
+
+## Importer les mémoires (une seule fois)
+
+```powershell
+.\importer.bat chemin\vers\memoires.xlsx
+.\importer.bat chemin\vers\memoires.db
+```
+
+Deux sources possibles, lues sans jamais être modifiées et sans lancer l'autre application :
+
+| Source | Ce qui est lu |
+| --- | --- |
+| Fichier Excel `.xlsx` | les 9 colonnes d'origine (Auteur, Theme, Filiere (LLM), Directeur, Annee (LLM), Filiere (Chemin), Sous-Filiere, Annee (Chemin), Fichier) |
+| Fichier de base SQLite de l'application principale (`memoires.db`) | les mêmes 9 champs des fiches actives (la corbeille est ignorée) ; le fichier est d'abord copié dans un dossier temporaire |
+
+Le rapport affiche : lignes lues, fiches uniques, doublons fusionnés, ajoutées / mises à jour / inchangées, total, et un **contrôle** (« toutes les fiches de la source sont dans la base : OK »).
+
+### Doublons
+
+Chaque fiche a une signature (auteur + thème + fichier, normalisés) **unique** dans la base. Une fiche répétée dans la source n'est gardée qu'une fois (la version la plus complète). Réimporter ne crée jamais de doublon.
+
+### Mettre à jour plus tard
+
+Relancez la même commande avec le fichier à jour :
+
+- fiches nouvelles → ajoutées ; fiches modifiées → mises à jour ; fiches identiques → inchangées ;
+- fiches absentes de la source → **conservées** par défaut ; ajoutez `--synchroniser` pour les retirer (miroir exact) :
+  `.\importer.bat memoires.xlsx --synchroniser`
+- une **sauvegarde automatique** de la base est faite avant chaque import (`data\sauvegardes\`, 10 conservées).
+- Si une fiche est retouchée dans la source de façon à changer son auteur, son thème ou son fichier, elle est vue comme une nouvelle fiche : utilisez `--synchroniser` pour retirer l'ancienne version.
+
+Contrôler la base à tout moment : `python catalogue.py verifier`.
+Restaurer une sauvegarde : fermez le catalogue, puis copiez le fichier de `data\sauvegardes\` vers `data\catalogue.db`.
+
+## Espace d'administration (`/admin`)
+
+Page **distincte** du catalogue public, protégée par un mot de passe. Elle permet :
+
+- **importer** des mémoires (fichier Excel `.xlsx` ou base `.db` de l'application principale) ;
+- **exporter** toutes les mémoires dans un classeur Excel aux 9 colonnes d'origine (réimportable tel quel) ;
+- **modifier** une mémoire (9 champs d'origine). Les champs calculés sont recalculés automatiquement.
+
+Règles de sécurité :
+
+- Le mot de passe se donne dans la variable `CATALOGUE_ADMIN_PASSWORD` (jamais dans le code ni dans la base). Choisissez-en un long (12 caractères ou plus). Sur Windows, par exemple : `set CATALOGUE_ADMIN_PASSWORD=...` dans la fenêtre avant `start.bat`, ou variable d'environnement permanente ; sur Render, dans *Environment*.
+- Le catalogue **public** reste **en lecture seule** : toute écriture sur `/api/memoires…` reçoit toujours 405.
+- Une connexion réussie ouvre une session de 8 heures, gardée en mémoire du serveur : un redémarrage la ferme.
+- Vous pouvez par défaut utlisez "Bibliothèque@@20"
+Règle de cohabitation avec les imports :
+
+- Une fiche modifiée dans l'administration porte la marque « modifiée » : **un import ne l'écrase plus et ne la supprime jamais** (même en mode miroir). Elle est comptée comme « préservée » dans le rapport.
+- Si l'auteur, le thème ou le fichier sont modifiés et qu'une autre fiche porte déjà cette identité, la modification est **refusée** (erreur « doublon »).
+
+## Données et fichiers
+
+- Base : `data\catalogue.db` (SQLite, conservée sur le disque ; jamais versionnée).
+- Le serveur ouvre la base en **lecture seule** et refuse toute requête autre que GET/HEAD (erreur 405).
+- Champs affichés : thème, auteur, directeur, année, filière, sous-filière, filière et année du dossier de classement, nom du fichier. Il n'existe ni « mots-clés » ni « établissement » dans les données.
+- Lien « Ouvrir le document » : uniquement si la variable `CATALOGUE_DOCUMENTS_DIR` désigne un dossier contenant les PDF.
+
+## Configuration (variables d'environnement facultatives)
+
+| Variable | Défaut |
+| --- | --- |
+| `CATALOGUE_PORT` | `5174` |
+| `CATALOGUE_HOST` | `127.0.0.1` (visible seulement depuis cet ordinateur ; `0.0.0.0` pour le réseau local) |
+| `CATALOGUE_DATA_DIR` | `data` |
+| `CATALOGUE_DOCUMENTS_DIR` | aucun |
+| `CATALOGUE_ADMIN_PASSWORD` | aucun : **l'espace d'administration est désactivé tant que cette variable n'est pas définie** |
+
+## Structure
+
+```
+catalogue.py        commandes : demarrer · importer · verifier
+start.bat           lancement en un clic
+importer.bat        importation
+serveur/            serveur web, requêtes, importation, lecteur .xlsx (Python standard)
+src/                interface React (Vite + Tailwind), thème vert
+tests/              tests Python (unittest) ; src/*.test.js : tests Node
+data/               base catalogue.db et sauvegardes (créés au premier lancement)
+```
+
+## Tests et développement
+
+```powershell
+python -m unittest discover -s tests -t .     # serveur, import, recherche
+npm test                                       # utilitaires du site, lecture seule, autonomie
+npm run build                                  # reconstruire le site après une modification de src\
+npm run dev                                    # interface en mode développement (port 5176, relaie /api vers le serveur du catalogue)
+```
+
+Après une modification de l'interface, relancez `npm run build` puis `start.bat`.
