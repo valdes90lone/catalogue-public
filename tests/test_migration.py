@@ -130,7 +130,8 @@ class TestMigrationPostgres(unittest.TestCase):
     def test_simulation_n_ecrit_rien(self):
         r = self.migrer(simulation=True)
         self.assertEqual(r["resultat"], "simulation_ok")
-        self.assertEqual(lignes_pg(self.url, self.schema, "SELECT COUNT(*) FROM memoires")[0][0], 0)
+        # Aucune table créée : la simulation est entièrement annulée, DDL compris.
+        self.assertIsNone(lignes_pg(self.url, self.schema, "SELECT to_regclass('memoires')")[0][0])
 
     def test_rapport_sans_identifiants(self):
         rapport = self.env.racine / "rapports" / "r.txt"
@@ -144,6 +145,64 @@ class TestMigrationPostgres(unittest.TestCase):
         self.source.unlink()
         with self.assertRaises(migration.ErreurMigration):
             self.migrer()
+
+    def test_cible_initialisee_par_le_serveur_acceptee(self):
+        """Cas Render : le serveur a déjà créé les tables (ligne de version seulement) avant la migration."""
+        conn = base.connecter_postgres(self.url, schema=self.schema)
+        try:
+            for instruction in base._instructions(base.SCHEMA_POSTGRES):
+                conn.execute(instruction)
+            base._migrer(conn)
+            conn.execute("INSERT INTO meta(cle, valeur) VALUES ('version_schema', '1') ON CONFLICT (cle) DO NOTHING")
+        finally:
+            conn.close()
+        r = self.migrer()
+        self.assertEqual(r["resultat"], "migre")
+        self.assertEqual(lignes_pg(self.url, self.schema, "SELECT COUNT(*) FROM memoires")[0][0], 3)
+        self.assertEqual(lignes_pg(self.url, self.schema, "SELECT COUNT(*) FROM meta")[0][0], 1)
+
+    def test_simulation_sur_cible_initialisee_ne_modifie_rien(self):
+        conn = base.connecter_postgres(self.url, schema=self.schema)
+        try:
+            for instruction in base._instructions(base.SCHEMA_POSTGRES):
+                conn.execute(instruction)
+            base._migrer(conn)
+            conn.execute("INSERT INTO meta(cle, valeur) VALUES ('version_schema', '1') ON CONFLICT (cle) DO NOTHING")
+        finally:
+            conn.close()
+        self.assertEqual(self.migrer(simulation=True)["resultat"], "simulation_ok")
+        self.assertEqual(lignes_pg(self.url, self.schema, "SELECT COUNT(*) FROM memoires")[0][0], 0)
+        self.assertEqual(lignes_pg(self.url, self.schema, "SELECT valeur FROM meta")[0][0], "1")
+
+    def test_ancienne_table_refusee_avant_toute_modification(self):
+        conn = base.connecter_postgres(self.url, schema=self.schema)
+        try:
+            conn.execute("CREATE TABLE memoires (id INTEGER PRIMARY KEY, signature TEXT)")
+        finally:
+            conn.close()
+        with self.assertRaises(migration.ErreurMigration) as ctx:
+            self.migrer(simulation=True)
+        self.assertIn("ancienne version", str(ctx.exception))
+        self.assertIn("filiere", str(ctx.exception))
+        colonnes = lignes_pg(self.url, self.schema,
+            "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() "
+            "AND table_name = 'memoires' ORDER BY ordinal_position")
+        self.assertEqual([c[0] for c in colonnes], ["id", "signature"])
+
+    def test_erreur_nomme_l_etape_et_masque_le_mot_de_passe(self):
+        from urllib.parse import urlsplit
+        mdp = urlsplit(self.url).password
+        conn = base.connecter_postgres(self.url, schema=self.schema)
+        try:
+            conn.execute("CREATE TABLE memoires (id INTEGER PRIMARY KEY, signature TEXT)")
+        finally:
+            conn.close()
+        try:
+            self.migrer()
+        except migration.ErreurMigration as err:
+            texte = str(err)
+        self.assertNotIn(mdp, texte)
+        self.assertNotIn("postgresql://", texte)
 
     def test_url_non_postgres_refusee(self):
         with self.assertRaises(migration.ErreurMigration):

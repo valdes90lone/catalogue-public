@@ -146,15 +146,49 @@ def _sauvegarder_source(source: Path, dossier: Path, horodatage: str) -> dict:
     return {"copie": str(copie), "sha256": sha256_fichier(copie), "sauvegardes_copiees": nb_sauvegardes}
 
 
+def _sans_secret(url: str, texte: str) -> str:
+    """Retire le mot de passe de la connexion de tout message d'erreur."""
+    from urllib.parse import urlsplit
+    mdp = urlsplit(url).password
+    return texte.replace(mdp, "***") if mdp else texte
+
+
+def _colonnes_manquantes(conn) -> list:
+    """Colonnes du schéma absentes d'une table « memoires » ancienne (hors colonnes ajoutées automatiquement)."""
+    presentes = base.colonnes(conn, "memoires")
+    if not presentes:
+        return []
+    ajoutees = {"signature_source", "modifie_admin"}
+    return sorted(set(COLONNES["memoires"]) - ajoutees - presentes)
+
+
 def migrer(source: Path, url: str, *, simulation: bool = False, ecraser: bool = False,
            confirmation: str = None, schema: str = None, sauvegarde_dir: Path = None,
            rapport: Path = None) -> dict:
-    """Copie la base SQLite `source` vers PostgreSQL `url`. Retourne le rapport de migration."""
+    """Copie la base SQLite `source` vers PostgreSQL `url`. Retourne le rapport de migration.
+
+    Tout ce qui touche PostgreSQL (création des tables, ajout de colonnes, copie) se fait dans UNE
+    transaction : la simulation la annule, une erreur la annule. Chaque erreur indique l'étape en cours.
+    """
     if not url or not url.startswith(("postgresql://", "postgres://")):
         raise ErreurMigration("DATABASE_URL absent ou invalide (attendu : postgresql://...).")
+    suivi = {"etape": "préparation"}
+    try:
+        return _migrer(source, url, suivi, simulation=simulation, ecraser=ecraser, confirmation=confirmation,
+                       schema=schema, sauvegarde_dir=sauvegarde_dir, rapport=rapport)
+    except ErreurMigration as err:
+        raise ErreurMigration(_sans_secret(url, str(err))) from err
+    except Exception as err:  # noqa: BLE001 - on garde la cause réelle, sans l'adresse de connexion
+        lignes = _sans_secret(url, str(err)).strip().splitlines()
+        detail = lignes[0] if lignes else ""
+        raise ErreurMigration(f"échec à l'étape « {suivi['etape']} » : {type(err).__name__} : {detail}") from err
+
+
+def _migrer(source, url, suivi, *, simulation, ecraser, confirmation, schema, sauvegarde_dir, rapport):
     source = Path(source)
     horodatage = datetime.now().strftime("%Y%m%d-%H%M%S")
     debut = datetime.now()
+    suivi["etape"] = "lecture de la source SQLite (lecture seule)"
     sha_avant = sha256_fichier(source) if source.is_file() else None
     lue = lire_source(source)
     donnees = lue["donnees"]
@@ -166,57 +200,83 @@ def migrer(source: Path, url: str, *, simulation: bool = False, ecraser: bool = 
         "lignes_source": {t: len(donnees[t]) for t in TABLES},
         "empreinte_source": empreinte_source,
     }
-    if sauvegarde_dir:
+    if sauvegarde_dir and not simulation:
+        suivi["etape"] = "sauvegarde de la source"
         rapport_donnees["sauvegarde"] = _sauvegarder_source(source, Path(sauvegarde_dir), horodatage)
 
+    suivi["etape"] = "connexion à PostgreSQL"
     conn = base.connecter_postgres(url, schema=schema)
     try:
-        for instruction in base._instructions(base.SCHEMA_POSTGRES):
-            conn.execute(instruction)
-        base._migrer(conn)
-
-        cible_avant = _lire_cible(conn)
-        rapport_donnees["lignes_cible_avant"] = {t: len(cible_avant[t]) for t in TABLES}
-        if any(cible_avant[t] for t in TABLES):
-            if _empreinte(cible_avant) == empreinte_source:
-                rapport_donnees["resultat"] = "deja_migree"
-                rapport_donnees["message"] = "La base PostgreSQL contient déjà exactement ces données : rien n'a été modifié."
-                return _finaliser(rapport_donnees, rapport, url, schema, source, sha_avant, deja=True)
-            if not ecraser:
-                raise ErreurMigration("La base PostgreSQL contient déjà des données différentes. Aucune modification. "
-                                      "Pour la remplacer, relancez avec --ecraser et confirmez en saisissant "
-                                      f"{CONFIRMATION}.")
-            if confirmation != CONFIRMATION:
-                raise ErreurMigration(f"Remplacement refusé : confirmation « {CONFIRMATION} » absente.")
-            sauvegarde_cible = Path(sauvegarde_dir or "sauvegardes-migration") / f"postgres-avant-remplacement-{horodatage}.json"
-            sauvegarde_cible.parent.mkdir(parents=True, exist_ok=True)
-            base.exporter_json(conn, sauvegarde_cible)
-            rapport_donnees["sauvegarde_postgres_avant_remplacement"] = str(sauvegarde_cible)
-
+        suivi["etape"] = "ouverture de la transaction"
         conn.execute("BEGIN")
         try:
-            if any(cible_avant[t] for t in TABLES):
-                for t in ("memoires", "imports", "meta"):
-                    conn.execute(f"DELETE FROM {t}")
+            suivi["etape"] = "contrôle de la structure de la cible (avant toute modification)"
+            manquantes = _colonnes_manquantes(conn)
+            if manquantes:
+                raise ErreurMigration("La table « memoires » de PostgreSQL est une ancienne version et ne contient pas "
+                                      f"ces colonnes : {', '.join(manquantes)}. Aucune modification faite.")
+            suivi["etape"] = "création des tables (IF NOT EXISTS)"
+            for instruction in base._instructions(base.SCHEMA_POSTGRES):
+                conn.execute(instruction)
+            suivi["etape"] = "mise à niveau des colonnes d'administration"
+            base._migrer(conn)
+
+            suivi["etape"] = "lecture de la cible"
+            cible_avant = _lire_cible(conn)
+            rapport_donnees["lignes_cible_avant"] = {t: len(cible_avant[t]) for t in TABLES}
+            # Une cible contenant seulement la ligne de version (créée au démarrage du serveur) est vide.
+            vide = not cible_avant["memoires"] and not cible_avant["imports"]
+            if not vide:
+                if _empreinte(cible_avant) == empreinte_source:
+                    conn.execute("ROLLBACK")
+                    rapport_donnees["resultat"] = "deja_migree"
+                    rapport_donnees["message"] = ("La base PostgreSQL contient déjà exactement ces données : "
+                                                  "rien n'a été modifié.")
+                    return _finaliser(rapport_donnees, rapport, url, schema, source, sha_avant, deja=True)
+                if not ecraser:
+                    raise ErreurMigration("La base PostgreSQL contient déjà des données différentes. Aucune modification. "
+                                          "Pour la remplacer, relancez avec --ecraser et confirmez en saisissant "
+                                          f"{CONFIRMATION}.")
+                if confirmation != CONFIRMATION:
+                    raise ErreurMigration(f"Remplacement refusé : confirmation « {CONFIRMATION} » absente.")
+                if not simulation:
+                    suivi["etape"] = "sauvegarde JSON de la cible avant remplacement"
+                    dossier = Path(sauvegarde_dir or "sauvegardes-migration")
+                    sauvegarde_cible = dossier / f"postgres-avant-remplacement-{horodatage}.json"
+                    base.exporter_json(conn, sauvegarde_cible)
+                    rapport_donnees["sauvegarde_postgres_avant_remplacement"] = str(sauvegarde_cible)
+
+            # Suppression avant copie : pour une cible « vide », seule la ligne de version (meta) est retirée
+            # ici, pour être remplacée par celle de la source au lieu de la dupliquer.
+            suivi["etape"] = "vidage des tables de la cible avant copie"
+            for t in ("memoires", "imports", "meta"):
+                conn.execute(f"DELETE FROM {t}")
+            suivi["etape"] = "copie des mémoires"
             conn.executemany(
                 f"INSERT INTO memoires ({', '.join(COLONNES['memoires'])}) VALUES ({', '.join('?' * len(COLONNES['memoires']))})",
                 donnees["memoires"])
+            suivi["etape"] = "copie des imports"
             conn.executemany(
                 f"INSERT INTO imports ({', '.join(COLONNES['imports'])}) VALUES ({', '.join('?' * len(COLONNES['imports']))})",
                 donnees["imports"])
+            suivi["etape"] = "copie de meta"
             conn.executemany(
                 f"INSERT INTO meta ({', '.join(COLONNES['meta'])}) VALUES ({', '.join('?' * len(COLONNES['meta']))})",
                 donnees["meta"])
+            suivi["etape"] = "réglage des identifiants automatiques"
             _reinitialiser_sequences(conn)
-            dans_transaction = _lire_cible(conn)
-            if _empreinte(dans_transaction) != empreinte_source:
+            suivi["etape"] = "vérification avant validation"
+            if _empreinte(_lire_cible(conn)) != empreinte_source:
                 raise ErreurMigration("Vérification avant validation : les données copiées diffèrent de la source.")
             rapport_donnees["sequences"] = _verifier_sequences(conn)
             if simulation:
+                suivi["etape"] = "annulation (simulation)"
                 conn.execute("ROLLBACK")
                 rapport_donnees["resultat"] = "simulation_ok"
-                rapport_donnees["message"] = "Simulation réussie : tout a été copié et vérifié, puis annulé. Rien n'est enregistré."
+                rapport_donnees["message"] = ("Simulation réussie : tout a été copié et vérifié, puis annulé. "
+                                              "Rien n'est enregistré dans PostgreSQL.")
             else:
+                suivi["etape"] = "validation de la transaction"
                 conn.execute("COMMIT")
                 rapport_donnees["resultat"] = "migre"
         except BaseException:
@@ -225,6 +285,7 @@ def migrer(source: Path, url: str, *, simulation: bool = False, ecraser: bool = 
             raise
     finally:
         conn.close()
+    suivi["etape"] = "vérification finale"
     return _finaliser(rapport_donnees, rapport, url, schema, source, sha_avant)
 
 
