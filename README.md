@@ -50,30 +50,55 @@ Relancez la même commande avec le fichier à jour :
 Contrôler la base à tout moment : `python catalogue.py verifier`.
 Restaurer une sauvegarde : fermez le catalogue, puis copiez le fichier de `data\sauvegardes\` vers `data\catalogue.db`.
 
-## Déploiement sur Render
+## Déploiement sur Render (base PostgreSQL Neon)
+
+Les mémoires sont stockées dans une base **PostgreSQL gratuite chez Neon** ; Render héberge seulement l'application. Aucun disque Render n'est nécessaire : la base ne dépend donc plus du redémarrage ou du déploiement de Render.
 
 Le fichier `render.yaml` décrit le service (Blueprint). Réglages équivalents à saisir à la main :
 
 | Réglage | Valeur |
 | --- | --- |
 | Runtime | Python |
-| Build Command | `npm install && npm run build` |
+| Build Command | `pip install -r requirements.txt && npm install && npm run build` |
 | Start Command | `python catalogue.py demarrer --sans-navigateur` |
 | Health Check Path | `/api/sante` |
-| Disque persistant | nom `catalogue-data`, point de montage `/var/data`, 1 Go (plan payant requis) |
 
-Variables d'environnement :
+Variables d'environnement Render (à saisir dans le tableau de bord, jamais dans le code) :
 
 | Variable | Valeur |
 | --- | --- |
 | `PYTHON_VERSION` | `3.13.5` |
 | `NODE_VERSION` | `20` (construction du site) |
-| `CATALOGUE_DATA_DIR` | `/var/data` (la base SQLite et ses sauvegardes restent sur le disque) |
-| `CATALOGUE_ADMIN_PASSWORD` | mot de passe administrateur, 12 caractères minimum, saisi dans Render (jamais dans le code) |
+| `DATABASE_URL` | adresse de connexion Neon, de la forme `postgresql://…?sslmode=require` |
+| `CATALOGUE_ADMIN_PASSWORD` | mot de passe administrateur, 12 caractères minimum |
 
-Fonctionnement : Render fournit le port dans `PORT` ; le serveur écoute alors sur `0.0.0.0` et sur ce port. En local (Windows), sans ces variables, il écoute sur `127.0.0.1:5174` comme avant. `CATALOGUE_HOST` et `CATALOGUE_PORT` restent prioritaires si on les définit.
+Fonctionnement : Render fournit le port dans `PORT` ; le serveur écoute alors sur `0.0.0.0` et sur ce port. En local (Windows), sans ces variables, il écoute sur `127.0.0.1:5174` et utilise la base SQLite `data\catalogue.db`. `CATALOGUE_HOST` et `CATALOGUE_PORT` restent prioritaires si on les définit.
 
-Données : sans disque persistant, la base est effacée à chaque déploiement. Le démarrage ne réinitialise jamais une base existante. Si des mémoires étaient déjà importées sur Render avant le disque, réimportez-les une fois depuis `/admin` (fichier `.db` ou `.xlsx`).
+### Créer la base Neon (une seule fois, à la main)
+
+1. Créer un compte gratuit sur neon.tech, puis un projet (région proche, par exemple Europe).
+2. Dans le tableau de bord Neon, ouvrir la chaîne de connexion (« Connection string ») en mode PostgreSQL, et la copier.
+3. Vérifier qu'elle contient `?sslmode=require` à la fin.
+4. Dans Render, ouvrir le service, « Environment », ajouter `DATABASE_URL` avec cette chaîne, puis enregistrer.
+5. Le serveur crée les tables automatiquement au premier démarrage. Il ne réinitialise jamais une base déjà remplie.
+
+### Migrer les 2 588 mémoires (une seule fois, depuis votre PC)
+
+La migration copie `data\catalogue.db` vers Neon. La base SQLite n'est jamais modifiée, et une copie de sauvegarde est faite avant toute opération.
+
+1. Ouvrir une invite de commandes dans le dossier du projet.
+2. Définir l'adresse Neon pour cette fenêtre seulement :
+   `set DATABASE_URL=postgresql://…?sslmode=require` (coller la chaîne Neon)
+3. Essai à blanc (rien n'est enregistré) : `python migrer_vers_postgres.py --simulation`
+4. Migration réelle : `python migrer_vers_postgres.py`
+5. Lire le rapport affiché (`rapports\migration-…txt`) : « Résultat : migre », « Signatures identiques : oui », « Source SQLite inchangée : oui ».
+6. Relancer la même commande : elle répond « déjà migré » et ne modifie rien.
+
+Si Neon contient déjà d'autres données, la migration s'arrête sans rien modifier. Un remplacement n'est possible qu'avec `python migrer_vers_postgres.py --ecraser --confirmer ECRASER` ; le contenu existant est alors sauvegardé en JSON dans `sauvegardes\migration` avant remplacement.
+
+Les rapports et sauvegardes locales restent sur votre PC (dossiers `rapports/` et `sauvegardes/`, ignorés par Git). Ne jamais publier la chaîne Neon.
+
+Limite de cette version : les PDF ne sont pas stockés sur Render (aucun stockage de fichiers supplémentaire n'est mis en place).
 
 ## Espace d'administration (`/admin`)
 
@@ -107,7 +132,8 @@ Règle de cohabitation avec les imports :
 | --- | --- |
 | `CATALOGUE_PORT` | `5174` |
 | `CATALOGUE_HOST` | `127.0.0.1` (visible seulement depuis cet ordinateur ; `0.0.0.0` pour le réseau local) |
-| `CATALOGUE_DATA_DIR` | `data` |
+| `CATALOGUE_DATA_DIR` | `data` (SQLite locale uniquement) |
+| `DATABASE_URL` | aucun : SQLite locale. Si défini, PostgreSQL (Neon) est utilisé |
 | `CATALOGUE_DOCUMENTS_DIR` | aucun |
 | `CATALOGUE_ADMIN_PASSWORD` | aucun : **l'espace d'administration est désactivé tant que cette variable n'est pas définie** |
 

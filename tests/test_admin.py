@@ -1,5 +1,4 @@
 import json
-import sqlite3
 import unittest
 import urllib.error
 import urllib.request
@@ -30,6 +29,15 @@ def appel(srv, methode, chemin, corps=None, jeton=None, brut=None, type_="applic
         return e.code, e.read(), dict(e.headers)
 
 
+def _lire(sql, params=()):
+    """Lecture directe de la base de test (SQLite ou PostgreSQL selon l'environnement)."""
+    conn = base.ouvrir_lecture()
+    try:
+        return conn.execute(sql, params).fetchone()[0]
+    finally:
+        conn.close()
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.env = Environnement().__enter__()
@@ -45,18 +53,10 @@ class Base(unittest.TestCase):
         self.jeton = json.loads(appel(self.srv, "POST", "/api/admin/connexion", {"mot_de_passe": MOT})[1])["jeton"]
 
     def id_de(self, theme):
-        conn = sqlite3.connect(config.DB_PATH)
-        try:
-            return conn.execute("SELECT id FROM memoires WHERE theme=?", (theme,)).fetchone()[0]
-        finally:
-            conn.close()
+        return _lire("SELECT id FROM memoires WHERE theme=?", (theme,))
 
     def nombre(self):
-        conn = sqlite3.connect(config.DB_PATH)
-        try:
-            return conn.execute("SELECT COUNT(*) FROM memoires").fetchone()[0]
-        finally:
-            conn.close()
+        return _lire("SELECT COUNT(*) FROM memoires")
 
 
 class TestLectureSeulePublique(Base):
@@ -135,11 +135,7 @@ class TestImportRespecteLesModifications(Base):
         rapport = importation.importer(self.xlsx, "excel")
         self.assertEqual(rapport["preservees_manuelles"], 1)
         self.assertEqual(self.nombre(), 2)
-        conn = sqlite3.connect(config.DB_PATH)
-        try:
-            self.assertEqual(conn.execute("SELECT directeur FROM memoires WHERE id=?", (i,)).fetchone()[0], "Dr Hounkpe")
-        finally:
-            conn.close()
+        self.assertEqual(_lire("SELECT directeur FROM memoires WHERE id=?", (i,)), "Dr Hounkpe")
 
     def test_modification_d_identite_pas_de_doublon_au_reimport(self):
         i = self.id_de("Gestion des archives")

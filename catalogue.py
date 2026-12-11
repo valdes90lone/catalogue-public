@@ -64,7 +64,7 @@ def cmd_demarrer(args) -> int:
         message_import_requis()
     else:
         resume = importation.resume_base()
-        print(f"  Base existante : {resume['total']} mémoires ({config.DB_PATH})")
+        print(f"  Base existante : {resume['total']} mémoires ({base.description()})")
         if resume["total"] == 0:
             message_import_requis()
     if args.port:
@@ -76,6 +76,9 @@ def cmd_demarrer(args) -> int:
               f"(catalogue déjà lancé ?). Essayez : python catalogue.py demarrer --port 5180")
         return 1
     adresse = f"http://{config.HOST}:{config.PORT}"
+    avertissement = config.avertissement_stockage()
+    if avertissement:
+        print(f"  Attention : {avertissement}")
     if config.HOST == "0.0.0.0":
         print(f"  Écoute sur toutes les interfaces, port {config.PORT} (hébergement).")
     if config.ADMIN_MOT_DE_PASSE and len(config.ADMIN_MOT_DE_PASSE) < 12:
@@ -125,10 +128,10 @@ def cmd_importer(args) -> int:
 
 def cmd_verifier(_args) -> int:
     if not base.existe():
-        print(f"Aucune base de données ({config.DB_PATH}). Lancez le catalogue puis importez les données.")
+        print(f"Aucune base de données ({base.description()}). Lancez le catalogue puis importez les données.")
         return 1
     r = importation.resume_base()
-    print(f"Base : {config.DB_PATH}")
+    print(f"Base : {base.description()}")
     print(f"Mémoires : {r['total']} · filières : {r['filieres']} · sans année : {r['sans_annee']}")
     print(f"Intégrité SQLite : {r['integrite']} · signatures en double : {r['doublons']}")
     d = r["dernier_import"]

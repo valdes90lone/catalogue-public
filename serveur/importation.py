@@ -155,13 +155,18 @@ def sauvegarder_avant_import() -> "Path | None":
         if not conn.execute("SELECT COUNT(*) FROM memoires").fetchone()[0]:
             return None
         config.SAUVEGARDES_DIR.mkdir(parents=True, exist_ok=True)
-        cible = config.SAUVEGARDES_DIR / f"catalogue-{datetime.now().strftime('%Y%m%d-%H%M%S')}.db"
-        dest = sqlite3.connect(cible)
-        conn.backup(dest)
-        dest.close()
+        if base.moteur() == "postgres":
+            # PostgreSQL : pas de copie de fichier possible, on sauvegarde le contenu en JSON.
+            cible = base.exporter_json(conn, config.SAUVEGARDES_DIR / f"catalogue-{base.horodatage()}.json")
+        else:
+            cible = config.SAUVEGARDES_DIR / f"catalogue-{base.horodatage()}.db"
+            dest = sqlite3.connect(cible)
+            conn.backup(dest)
+            dest.close()
     finally:
         conn.close()
-    anciennes = sorted(config.SAUVEGARDES_DIR.glob("catalogue-*.db"))
+    anciennes = sorted(p for p in config.SAUVEGARDES_DIR.glob("catalogue-*")
+                       if p.suffix in (".db", ".json"))
     for vieille in anciennes[:-config.SAUVEGARDES_A_GARDER]:
         vieille.unlink()
     return cible
@@ -314,7 +319,7 @@ def resume_base() -> dict:
     try:
         total = conn.execute("SELECT COUNT(*) FROM memoires").fetchone()[0]
         dernier = conn.execute("SELECT * FROM imports ORDER BY id DESC LIMIT 1").fetchone()
-        integrite = conn.execute("PRAGMA integrity_check").fetchone()[0]
+        integrite = base.integrite(conn)
         doublons = conn.execute("SELECT COUNT(*) FROM (SELECT signature FROM memoires GROUP BY signature HAVING COUNT(*)>1)").fetchone()[0]
         sans_annee = conn.execute("SELECT COUNT(*) FROM memoires WHERE annee_ref IS NULL").fetchone()[0]
         filieres = conn.execute("SELECT COUNT(DISTINCT filiere) FROM memoires").fetchone()[0]

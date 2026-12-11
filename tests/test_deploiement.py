@@ -81,6 +81,22 @@ class TestDemarrageReel(unittest.TestCase):
                 processus.wait(timeout=10)
 
 
+class TestAvertissementStockage(unittest.TestCase):
+    def test_avertissement_hebergement_sans_dossier_de_donnees(self):
+        with mock.patch.object(config, "EN_HEBERGEMENT", True), mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CATALOGUE_DATA_DIR", None)
+            self.assertIn("CATALOGUE_DATA_DIR", config.avertissement_stockage())
+            os.environ["CATALOGUE_DATA_DIR"] = "/var/data"
+            self.assertIsNone(config.avertissement_stockage())
+
+    def test_pas_d_avertissement_en_local(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            for v in ("PORT", "RENDER"):
+                os.environ.pop(v, None)
+            with mock.patch.object(config, "EN_HEBERGEMENT", False):
+                self.assertIsNone(config.avertissement_stockage())
+
+
 class TestDonneesPersistantes(unittest.TestCase):
     def test_redemarrage_ne_reinitialise_jamais_la_base(self):
         from tests.utilitaires import ENTETES, fabriquer_xlsx, ligne

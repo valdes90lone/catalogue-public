@@ -7,3 +7,7 @@ __pycache__/
 # Données : jamais versionnées (base locale et sauvegardes)
 data/*
 !data/.gitkeep
+
+# Migration : rapports et sauvegardes locales (jamais versionnés)
+rapports/
+sauvegardes/

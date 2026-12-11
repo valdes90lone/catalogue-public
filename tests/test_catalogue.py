@@ -1,4 +1,5 @@
 import sqlite3
+import uuid
 import unittest
 
 from serveur import base, importation, requetes
@@ -164,8 +165,9 @@ class TestServeur(Base):
                 self.assertEqual(statut, 405, methode)
                 self.assertEqual(entetes["Allow"], "GET, HEAD")
         conn = base.ouvrir_lecture()                              # et la connexion du serveur est en lecture seule
-        with self.assertRaises(sqlite3.OperationalError):
+        with self.assertRaises(Exception) as refus:               # SQLite ou PostgreSQL : écriture refusée
             conn.execute("DELETE FROM memoires")
+        self.assertIn("read", str(refus.exception).lower())
 
     def test_donnees_persistantes_apres_redemarrage(self):
         with Serveur() as s:
@@ -174,10 +176,15 @@ class TestServeur(Base):
             self.assertEqual(s.json("/api/memoires?taille=100")[1], avant)
 
     def test_base_absente(self):
+        from unittest import mock
+        from serveur import config
+        if self.env.url_test:      # PostgreSQL : base absente = schéma sans table memoires
+            with mock.patch.object(config, "DATABASE_SCHEMA", "vide_" + uuid.uuid4().hex[:8]):
+                with Serveur() as s:
+                    self.assertEqual(s.json("/api/sante")[0], 503)
+            return
         self.env.patchs[1].stop()
         try:
-            from unittest import mock
-            from serveur import config
             with mock.patch.object(config, "DB_PATH", self.env.racine / "vide" / "x.db"):
                 with Serveur() as s:
                     self.assertEqual(s.json("/api/sante")[0], 503)

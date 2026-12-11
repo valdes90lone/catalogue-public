@@ -1,6 +1,8 @@
 import json
+import os
 import sqlite3
 import tempfile
+import uuid
 import threading
 import urllib.error
 import urllib.request
@@ -9,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 from xml.sax.saxutils import escape
 
-from serveur import api, config
+from serveur import api, base, config
 
 ENTETES = ["Auteur", "Theme", "Filiere (LLM)", "Directeur", "Annee (LLM)",
            "Filiere (Chemin)", "Sous-Filiere", "Annee (Chemin)", "Fichier"]
@@ -49,25 +51,46 @@ def ligne(auteur, theme, fichier, filiere="Impôts", directeur=None, annee="2020
 
 
 class Environnement:
-    """Base et dossiers temporaires : ne touche jamais au dossier data/ du projet."""
+    """Base et dossiers temporaires : ne touche jamais au dossier data/ du projet.
+
+    Par défaut : SQLite dans un dossier temporaire.
+    Si la variable TEST_DATABASE_URL est définie : PostgreSQL, dans un SCHÉMA propre à chaque test
+    (créé à l'entrée, supprimé à la sortie) : aucune donnée réelle n'est jamais touchée.
+    """
 
     def __enter__(self):
         self.tmp = tempfile.TemporaryDirectory()
         racine = Path(self.tmp.name)
         self.racine = racine
+        self.url_test = os.environ.get("TEST_DATABASE_URL") or None
+        self.schema = f"test_{uuid.uuid4().hex[:12]}" if self.url_test else None
         self.patchs = [mock.patch.object(config, "DATA_DIR", racine / "data"),
                        mock.patch.object(config, "DB_PATH", racine / "data" / "catalogue.db"),
                        mock.patch.object(config, "SAUVEGARDES_DIR", racine / "data" / "sauvegardes"),
                        mock.patch.object(config, "DIST_DIR", racine / "dist"),
-                       mock.patch.object(config, "DOCUMENTS_DIR", None)]
+                       mock.patch.object(config, "DOCUMENTS_DIR", None),
+                       mock.patch.object(config, "DATABASE_URL", self.url_test),
+                       mock.patch.object(config, "DATABASE_SCHEMA", self.schema)]
         for p in self.patchs:
             p.start()
+        if self.schema:
+            conn = base.connecter_postgres(self.url_test, schema="public")
+            try:
+                conn.execute(f'CREATE SCHEMA "{self.schema}"')
+            finally:
+                conn.close()
         api._Index.chemins = None
         return self
 
     def __exit__(self, *exc):
         for p in self.patchs:
             p.stop()
+        if self.schema:
+            conn = base.connecter_postgres(self.url_test, schema="public")
+            try:
+                conn.execute(f'DROP SCHEMA IF EXISTS "{self.schema}" CASCADE')
+            finally:
+                conn.close()
         self.tmp.cleanup()
 
 
